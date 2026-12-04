@@ -1,59 +1,55 @@
-// Entry point for the news-image grader.
-//
-// What this does, in one sentence: it takes the finished newspaper
-// image that already sits next to this file and drops an identical
-// copy into the grader's output folder, after sanity-checking the
-// image first so a corrupt or oversized file fails noisily instead
-// of being graded silently.
+// Copies the finished newspaper image into the checker output folder.
+// Self-contained: only Node's built-in modules, no network, no randomness.
 
-import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// The eight bytes every PNG file starts with.
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const MAX_BYTES = 1048576;
-const MAX_SIDE = 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_FILE_BYTES = 1048576;
+const MAX_SIDE_PIXELS = 1024;
 
-const folderHere = dirname(fileURLToPath(import.meta.url));
-const picturePath = join(folderHere, "entry.png");
-
-const pictureBytes = readFileSync(picturePath);
-const pictureSize = statSync(picturePath).size;
-
-// A PNG must be at least long enough to hold its signature plus the
-// IHDR chunk header and its width/height fields.
-if (pictureBytes.length < 33) {
-  throw new Error(`entry.png is too short to be a PNG (${pictureBytes.length} bytes)`);
+function fail(message: string): never {
+  throw new Error(message);
 }
 
-for (let i = 0; i < PNG_SIGNATURE.length; i++) {
-  if (pictureBytes[i] !== PNG_SIGNATURE[i]) {
-    throw new Error("entry.png does not start with the PNG magic bytes");
+function here(): string {
+  return dirname(fileURLToPath(import.meta.url));
+}
+
+function measureImage(bytes: Buffer): { width: number; height: number } {
+  if (bytes.length < PNG_SIGNATURE.length || !bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+    fail("entry.png is not a PNG file (bad 8-byte signature)");
   }
+  if (bytes.length < 33) {
+    fail("entry.png is too short to contain a PNG IHDR chunk");
+  }
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (width > MAX_SIDE_PIXELS || height > MAX_SIDE_PIXELS) {
+    fail(`entry.png is ${width}x${height}px, larger than the ${MAX_SIDE_PIXELS}px limit`);
+  }
+  return { width, height };
 }
 
-if (pictureSize > MAX_BYTES) {
-  throw new Error(`entry.png is ${pictureSize} bytes, over the ${MAX_BYTES} byte limit`);
+function main(): void {
+  const folder = here();
+  const source = resolve(folder, "entry.png");
+  if (!existsSync(source)) {
+    fail("entry.png is missing next to main.ts");
+  }
+  const info = statSync(source);
+  if (info.size > MAX_FILE_BYTES) {
+    fail(`entry.png is ${info.size} bytes, over the ${MAX_FILE_BYTES} byte limit`);
+  }
+  const payload = readFileSync(source);
+  const size = measureImage(payload);
+
+  const targetFolder = process.env.MAKEFUN_OUTPUT_DIR ? resolve(process.env.MAKEFUN_OUTPUT_DIR) : "/output";
+  mkdirSync(targetFolder, { recursive: true });
+  const target = join(targetFolder, "entry.png");
+  copyFileSync(source, target);
+  console.error(`copied entry.png (${info.size} bytes, ${size.width}x${size.height}px) to ${target}`);
 }
 
-// The IHDR chunk stores the width at bytes 16-19 and the height at
-// bytes 20-23, both big-endian. Read them straight from the header.
-const pictureWidth = pictureBytes.readUInt32BE(16);
-const pictureHeight = pictureBytes.readUInt32BE(20);
-
-if (pictureWidth > MAX_SIDE || pictureHeight > MAX_SIDE) {
-  throw new Error(
-    `entry.png is ${pictureWidth}x${pictureHeight}, over the ${MAX_SIDE}x${MAX_SIDE} limit`,
-  );
-}
-
-const destinationFolder = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-mkdirSync(destinationFolder, { recursive: true });
-
-const destinationPath = join(destinationFolder, "entry.png");
-copyFileSync(picturePath, destinationPath);
-
-console.error(
-  `Copied entry.png (${pictureSize} bytes, ${pictureWidth}x${pictureHeight}) to ${destinationPath}`,
-);
+main();
